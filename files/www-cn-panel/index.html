@@ -1,0 +1,217 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>IPv6 出站分流</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>IPv6 出站分流</h1>
+    <nav><a class="on" href="index.html">分流</a><a href="hosts.html">在线主机</a></nav>
+  </div>
+  <div class="updated"><span class="dot" id="dot"></span><span id="stamp">连接中</span></div>
+</header>
+
+<div id="banner"></div>
+
+<div class="card">
+  <h2>本机</h2>
+  <div class="me" id="me">读取中…</div>
+</div>
+
+<div class="card" id="mineCard" hidden>
+  <h2>我的线路</h2>
+  <div id="mine"></div>
+  <div class="actions"><button id="save" type="button">保存</button></div>
+</div>
+
+<div class="card">
+  <h2>线路状态</h2>
+  <div class="grid" id="lines"></div>
+</div>
+
+<div class="card">
+  <h2>自定义前缀</h2>
+  <p class="hint">列表所有主机共用；添加只作用于当前主机，其他主机按自己的规则出发</p>
+  <div id="prefixList"></div>
+  <div class="row" style="margin-top:12px">
+    <input type="text" id="newPrefix" placeholder="2001:db8::/32">
+    <select id="newLine"></select>
+    <button id="addPrefix" type="button">添加</button>
+  </div>
+</div>
+</main>
+<script>
+var API = "cgi-bin/api";
+var state = null, dirty = false, busy = false, timer = null;
+
+function el(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function bytes(n) {
+  var u = ["B", "KB", "MB", "GB", "TB"], i = 0, v = Number(n) || 0;
+  while (v >= 1024 && i < u.length - 1) { v /= 1024; i++; }
+  return (i === 0 ? v : v.toFixed(1)) + " " + u[i];
+}
+function lineById(id) {
+  if (!state) return null;
+  for (var i = 0; i < state.lines.length; i++) if (state.lines[i].id === id) return state.lines[i];
+  return null;
+}
+function lineName(id) {
+  var l = lineById(id);
+  if (!l) return "—";
+  return l.prefix ? l.label + " (" + l.prefix + ")" : l.label;
+}
+function sortedLines() {
+  return (state ? state.lines : []).slice().sort(function (a, b) {
+    return a.label.localeCompare(b.label, "en");
+  });
+}
+function lineOptions(selected) {
+  var out = "";
+  sortedLines().forEach(function (l) {
+    var name = l.prefix ? l.label + " (" + l.prefix + ")" : l.label;
+    out += '<option value="' + esc(l.id) + '"' + (l.id === selected ? " selected" : "") + ">" + esc(name) + "</option>";
+  });
+  return out;
+}
+function banner(kind, text) {
+  el("banner").innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + "</div>" : "";
+}
+function fadeBanner() {
+  setTimeout(function () { el("banner").innerHTML = ""; }, 2500);
+}
+function setBusy(on) {
+  busy = on;
+  ["save", "addPrefix"].forEach(function (id) { el(id).disabled = on; });
+  Array.prototype.forEach.call(document.querySelectorAll("button.del"), function (b) { b.disabled = on; });
+}
+
+function post(data, done) {
+  if (busy) return;
+  setBusy(true);
+  fetch(API, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: data
+  }).then(function (r) { return r.json(); }).then(function (j) {
+    if (j.ok) { banner("ok", j.message || "已保存"); dirty = false; if (done) done(); }
+    else banner("bad", j.error || "操作失败");
+    setBusy(false);
+    load();
+    if (j.ok) fadeBanner();
+  }).catch(function (e) {
+    banner("bad", "请求失败：" + e);
+    setBusy(false);
+  });
+}
+
+function prefixFields(mine) {
+  return (state.prefixes || []).map(function (p) {
+    return '<label>' + esc(p.prefix) + '</label><select name="scope_pfx_' + esc(p.prefix) + '">' +
+      '<option value="">跟随默认</option>' + lineOptions(mine[p.prefix] || "") + "</select>";
+  }).join("");
+}
+
+function renderMine() {
+  var card = el("mineCard"), box = el("mine"), me = state.me;
+  if (!me || !me.ok) { card.hidden = true; return; }
+  card.hidden = false;
+  if (dirty) return;
+  var mine = state.assign.mine || {};
+  var html = '<label>中国大陆</label><select name="scope_cn">' + lineOptions(mine.cn) + "</select>";
+  html += '<label>海外及其他</label><select name="scope_default">' + lineOptions(mine["default"]) + "</select>";
+  html += prefixFields(mine);
+  box.innerHTML = html;
+  Array.prototype.forEach.call(box.querySelectorAll("select"), function (s) {
+    s.addEventListener("change", function () { dirty = true; });
+  });
+}
+
+function renderLines() {
+  el("lines").innerHTML = sortedLines().map(function (l) {
+    return '<div class="line"><div class="name">' + esc(l.label) + "</div>" +
+      '<div class="pfx">' + esc(l.prefix || "—") + "</div>" +
+      '<div class="meta">' + esc(l.iface) + ' · <span class="' + (l.up ? "up" : "down") + '">' +
+      (l.up ? "up" : "down") + "</span><br>发送 " + bytes(l.tx_bytes) + " · 接收 " + bytes(l.rx_bytes) + "</div></div>";
+  }).join("") || '<div class="empty">无线路配置</div>';
+}
+
+function renderPrefixes() {
+  var box = el("prefixList"), list = state.prefixes || [];
+  var mine = (state.assign && state.assign.mine) || {};
+  if (!list.length) {
+    box.innerHTML = '<div class="empty">暂无自定义前缀</div>';
+  } else {
+    box.innerHTML = list.map(function (p) {
+      return '<div class="row"><span class="mono" style="flex:2">' + esc(p.prefix) + '</span>' +
+        '<span style="flex:1.4;font-size:13px;color:#4b5563">' +
+        (mine[p.prefix] ? esc(lineName(mine[p.prefix])) : "跟随默认") + "</span>" +
+        '<button class="del" type="button" data-prefix="' + esc(p.prefix) + '"' +
+        (busy ? " disabled" : "") + ">删除</button></div>";
+    }).join("");
+    Array.prototype.forEach.call(box.querySelectorAll("button.del"), function (b) {
+      b.addEventListener("click", function () {
+        post("action=delprefix&prefix=" + encodeURIComponent(b.getAttribute("data-prefix")));
+      });
+    });
+  }
+  if (!dirty || !el("newLine").options.length) el("newLine").innerHTML = lineOptions(el("newLine").value);
+}
+
+function render() {
+  var me = state.me || {};
+  var text = '<b>' + esc(me.addr || "未知地址") + "</b>";
+  if (me.ipv6 && me.ipv6 !== me.addr) text += " · 分流地址 " + esc(me.ipv6);
+  if (me.mac) text += " · MAC " + esc(me.mac);
+  if (!me.ok) text += '<br><span style="color:#b91c1c">未识别到本机 MAC，请用内网地址打开</span>';
+  el("me").innerHTML = text;
+  renderMine();
+  renderLines();
+  renderPrefixes();
+  el("stamp").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function load() {
+  clearTimeout(timer);
+  fetch(API + "?cmd=state", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+    state = j;
+    el("dot").className = "dot";
+    render();
+  }).catch(function () {
+    el("dot").className = "dot bad";
+    el("stamp").textContent = "连接中断";
+  }).finally(function () {
+    timer = setTimeout(load, 3000);
+  });
+}
+
+el("save").addEventListener("click", function () {
+  var parts = ["action=save"];
+  Array.prototype.forEach.call(el("mine").querySelectorAll("select"), function (s) {
+    parts.push(encodeURIComponent(s.name) + "=" + encodeURIComponent(s.value));
+  });
+  post(parts.join("&"));
+});
+
+el("addPrefix").addEventListener("click", function () {
+  var p = el("newPrefix").value.trim();
+  if (!p) { banner("bad", "请输入前缀"); return; }
+  post("action=addprefix&new_prefix=" + encodeURIComponent(p) +
+    "&new_line=" + encodeURIComponent(el("newLine").value), function () {
+      el("newPrefix").value = "";
+    });
+});
+
+load();
+</script>
+</body>
+</html>

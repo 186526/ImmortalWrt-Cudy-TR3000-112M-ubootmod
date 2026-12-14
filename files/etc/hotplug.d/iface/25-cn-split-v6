@@ -1,0 +1,7 @@
+#!/bin/sh
+[ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || [ "$ACTION" = ifdown ] || exit 0
+case "$INTERFACE" in
+	wan|wan_6|wan6|lan|WG_SUNOAKI|DN42_WG) ;;
+	*) exit 0 ;;
+esac
+[ -x /etc/cn-split-v6.sh ] && /etc/cn-split-v6.sh

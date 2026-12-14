@@ -1,0 +1,256 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>在线主机 · IPv6 出站分流</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<main>
+<header>
+  <div>
+    <h1>在线主机</h1>
+    <nav><a href="index.html">分流</a><a class="on" href="hosts.html">在线主机</a></nav>
+  </div>
+  <div class="updated"><span class="dot" id="dot"></span><span id="stamp">连接中</span></div>
+</header>
+
+<div id="banner"></div>
+
+<div class="card">
+  <h2>新设备默认</h2>
+  <p class="hint">没有单独设置的主机按这里出发</p>
+  <div class="grid">
+    <div><label>中国大陆</label><select id="g_cn"></select></div>
+    <div><label>海外及其他</label><select id="g_default"></select></div>
+  </div>
+  <div class="actions"><button id="saveDefaults" type="button">保存默认</button></div>
+</div>
+
+<div class="card">
+  <h2>批量修改</h2>
+  <div class="me" id="selInfo">未选择主机</div>
+  <div class="grid" id="batchFields" style="margin-top:12px"></div>
+  <div class="actions"><button id="applyBatch" type="button">应用到所选主机</button></div>
+</div>
+
+<div class="card">
+  <h2>在线主机</h2>
+  <div class="tablewrap"><table id="hosts"></table></div>
+</div>
+</main>
+<script>
+var API = "cgi-bin/api";
+var state = null, busy = false, timer = null;
+var selected = {}, batchSig = "", linesSig = "", defaultsDirty = false;
+
+function el(id) { return document.getElementById(id); }
+function esc(s) {
+  return String(s == null ? "" : s).replace(/[&<>"']/g, function (c) {
+    return { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c];
+  });
+}
+function lineById(id) {
+  if (!state) return null;
+  for (var i = 0; i < state.lines.length; i++) if (state.lines[i].id === id) return state.lines[i];
+  return null;
+}
+function lineName(id) {
+  var l = lineById(id);
+  if (!l) return "—";
+  return l.prefix ? l.label + " (" + l.prefix + ")" : l.label;
+}
+function shortName(id) {
+  var l = lineById(id);
+  return l ? l.label : "—";
+}
+function sortedLines() {
+  return (state ? state.lines : []).slice().sort(function (a, b) {
+    return a.label.localeCompare(b.label, "en");
+  });
+}
+function lineOptions(selectedId) {
+  var out = "";
+  sortedLines().forEach(function (l) {
+    var name = l.prefix ? l.label + " (" + l.prefix + ")" : l.label;
+    out += '<option value="' + esc(l.id) + '"' + (l.id === selectedId ? " selected" : "") + ">" + esc(name) + "</option>";
+  });
+  return out;
+}
+function banner(kind, text) {
+  el("banner").innerHTML = text ? '<div class="msg ' + kind + '">' + esc(text) + "</div>" : "";
+}
+function fadeBanner() {
+  setTimeout(function () { el("banner").innerHTML = ""; }, 2500);
+}
+function setBusy(on) {
+  busy = on;
+  ["applyBatch", "saveDefaults"].forEach(function (id) { el(id).disabled = on; });
+}
+
+function post(data, done) {
+  if (busy) return;
+  setBusy(true);
+  fetch(API, {
+    method: "POST",
+    headers: { "Content-Type": "application/x-www-form-urlencoded" },
+    body: data
+  }).then(function (r) { return r.json(); }).then(function (j) {
+    if (j.ok) { banner("ok", j.message || "已保存"); if (done) done(); }
+    else banner("bad", j.error || "操作失败");
+    setBusy(false);
+    load();
+    if (j.ok) fadeBanner();
+  }).catch(function (e) {
+    banner("bad", "请求失败：" + e);
+    setBusy(false);
+  });
+}
+
+function lineSignature() {
+  return (state.lines || []).map(function (l) { return l.id + ":" + l.prefix; }).join("|");
+}
+function batchSignature() {
+  return (state.prefixes || []).map(function (p) { return p.prefix; }).join("|") + "#" + lineSignature();
+}
+
+function renderDefaults() {
+  var g = state.assign.global || {};
+  if (defaultsDirty) return;
+  if (linesSig !== lineSignature() || !el("g_cn").options.length) {
+    el("g_cn").innerHTML = lineOptions(g.cn);
+    el("g_default").innerHTML = lineOptions(g["default"]);
+  } else {
+    if (el("g_cn").value !== g.cn) el("g_cn").value = g.cn;
+    if (el("g_default").value !== g["default"]) el("g_default").value = g["default"];
+  }
+  linesSig = lineSignature();
+}
+
+function batchField(name, title, value) {
+  return "<div><label>" + esc(title) + '</label><select name="' + esc(name) + '">' +
+    '<option value="">不修改</option>' + lineOptions(value) + "</select></div>";
+}
+
+function renderBatchFields() {
+  var sig = batchSignature();
+  if (sig === batchSig) return;
+  var prev = {};
+  Array.prototype.forEach.call(el("batchFields").querySelectorAll("select"), function (s) { prev[s.name] = s.value; });
+  var html = batchField("scope_cn", "中国大陆", prev.scope_cn);
+  html += batchField("scope_default", "海外及其他", prev.scope_default);
+  (state.prefixes || []).forEach(function (p) {
+    html += batchField("scope_pfx_" + p.prefix, p.prefix, prev["scope_pfx_" + p.prefix]);
+  });
+  el("batchFields").innerHTML = html;
+  batchSig = sig;
+}
+
+function renderSelInfo() {
+  var n = Object.keys(selected).length;
+  el("selInfo").textContent = n ? "已选 " + n + " 台主机" : "未选择主机";
+}
+
+function renderHosts() {
+  var hosts = state.hosts || [], prefixes = state.prefixes || [];
+  var cols = ["主机名", "主机", "MAC", "中国大陆", "海外及其他"].concat(prefixes.map(function (p) { return p.prefix; })).concat(["状态"]);
+  var html = '<thead><tr><th class="cb"><input type="checkbox" id="all" title="全选"></th>' +
+    cols.map(function (c) { return "<th>" + esc(c) + "</th>"; }).join("") + "</tr></thead><tbody>";
+  if (!hosts.length) {
+    html += '<tr><td colspan="' + (cols.length + 1) + '" class="empty">暂无在线主机</td></tr>';
+  }
+  hosts.forEach(function (h) {
+    var a = h.addrs && h.addrs.length > 1 ? h.addrs.join("<br>") : esc(h.addr);
+    html += '<tr><td class="cb"><input type="checkbox" data-mac="' + esc(h.mac) + '"' +
+      (selected[h.mac] ? " checked" : "") + "></td>";
+    html += "<td>" + esc(h.name || "—") + "</td>";
+    html += "<td><span class='mono'>" + a + "</span></td><td class='mono'>" + esc(h.mac) + "</td>";
+    html += "<td>" + esc(shortName(h.scopes.cn)) + "</td>";
+    html += "<td>" + esc(shortName(h.scopes["default"])) + "</td>";
+    prefixes.forEach(function (p) { html += "<td>" + esc(shortName(h.scopes[p.prefix])) + "</td>"; });
+    html += '<td><span class="badge' + (h.applied ? "" : " wait") + '">' + (h.applied ? "生效中" : "待应用") + "</span></td></tr>";
+  });
+  el("hosts").innerHTML = html + "</tbody>";
+
+  var live = {};
+  hosts.forEach(function (h) { live[h.mac] = true; });
+  Object.keys(selected).forEach(function (m) { if (!live[m]) delete selected[m]; });
+  Array.prototype.forEach.call(el("hosts").querySelectorAll("input[data-mac]"), function (c) {
+    c.addEventListener("change", function () {
+      var mac = c.getAttribute("data-mac");
+      if (c.checked) selected[mac] = true;
+      else delete selected[mac];
+      syncAll(hosts);
+      renderSelInfo();
+    });
+  });
+  if (el("all")) {
+    el("all").addEventListener("change", function () {
+      var on = el("all").checked;
+      hosts.forEach(function (h) {
+        if (on) selected[h.mac] = true;
+        else delete selected[h.mac];
+      });
+      Array.prototype.forEach.call(el("hosts").querySelectorAll("input[data-mac]"), function (c) { c.checked = on; });
+      renderSelInfo();
+    });
+  }
+  syncAll(hosts);
+  renderSelInfo();
+}
+
+function syncAll(hosts) {
+  var all = el("all");
+  if (!all) return;
+  var n = 0;
+  hosts.forEach(function (h) { if (selected[h.mac]) n++; });
+  all.checked = hosts.length > 0 && n === hosts.length;
+}
+
+function render() {
+  renderDefaults();
+  renderBatchFields();
+  renderHosts();
+  el("stamp").textContent = "更新于 " + new Date().toLocaleTimeString("zh-CN", { hour12: false });
+}
+
+function load() {
+  clearTimeout(timer);
+  fetch(API + "?cmd=state", { cache: "no-store" }).then(function (r) { return r.json(); }).then(function (j) {
+    state = j;
+    el("dot").className = "dot";
+    render();
+  }).catch(function () {
+    el("dot").className = "dot bad";
+    el("stamp").textContent = "连接中断";
+  }).finally(function () {
+    timer = setTimeout(load, 3000);
+  });
+}
+
+el("g_cn").addEventListener("change", function () { defaultsDirty = true; });
+el("g_default").addEventListener("change", function () { defaultsDirty = true; });
+
+el("saveDefaults").addEventListener("click", function () {
+  post("action=defaults&scope_cn=" + encodeURIComponent(el("g_cn").value) +
+    "&scope_default=" + encodeURIComponent(el("g_default").value), function () {
+      defaultsDirty = false;
+    });
+});
+
+el("applyBatch").addEventListener("click", function () {
+  var macs = Object.keys(selected);
+  if (!macs.length) { banner("bad", "先勾选主机"); return; }
+  var parts = ["action=batch", "macs=" + encodeURIComponent(macs.join(","))], any = false;
+  Array.prototype.forEach.call(el("batchFields").querySelectorAll("select"), function (s) {
+    if (s.value) { parts.push(encodeURIComponent(s.name) + "=" + encodeURIComponent(s.value)); any = true; }
+  });
+  if (!any) { banner("bad", "请选择要修改的线路"); return; }
+  post(parts.join("&"));
+});
+
+load();
+</script>
+</body>
+</html>

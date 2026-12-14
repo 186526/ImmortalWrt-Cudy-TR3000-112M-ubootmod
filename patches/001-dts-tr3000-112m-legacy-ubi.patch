@@ -1,0 +1,21 @@
+--- a/target/linux/mediatek/dts/mt7981b-cudy-tr3000-v1-ubootmod.dts
++++ b/target/linux/mediatek/dts/mt7981b-cudy-tr3000-v1-ubootmod.dts
+@@ -8,17 +8,6 @@
+ 	compatible = "cudy,tr3000-v1-ubootmod", "mediatek,mt7981";
+ };
+ 
+-&chosen {
+-	bootargs = "root=/dev/fit0 rootwait";
+-	rootdisk = <&ubi_rootdisk>;
+-};
+-
+ &ubi {
+-	reg = <0x5c0000 0x7a40000>;
+-
+-	volumes {
+-		ubi_rootdisk: ubi-volume-fit {
+-			volname = "fit";
+-		};
+-	};
++	reg = <0x5c0000 0x7000000>;
+ };

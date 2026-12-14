@@ -1,0 +1,4 @@
+#!/bin/sh
+[ "$ACTION" = ifup ] || [ "$ACTION" = ifupdate ] || exit 0
+[ "$INTERFACE" = wan ] || exit 0
+[ -x /usr/sbin/wg-home1-endpoint ] && /usr/sbin/wg-home1-endpoint

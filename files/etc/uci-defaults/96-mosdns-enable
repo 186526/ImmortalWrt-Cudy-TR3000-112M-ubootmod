@@ -1,0 +1,6 @@
+#!/bin/sh
+[ -x /etc/init.d/mosdns ] || exit 0
+/etc/init.d/mosdns enable
+/etc/init.d/mosdns restart
+/etc/init.d/dnsmasq restart
+exit 0

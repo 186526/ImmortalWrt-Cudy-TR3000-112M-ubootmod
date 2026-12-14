@@ -1,0 +1,75 @@
+#!/bin/sh
+# Keep WG_HOME1 pointed at a reachable peer address and keep that peer's /128
+# route on the WAN.
+#
+# The peer sits on a Chinese access network, so its address has to leave
+# through pppoe-wan.  WireGuard resolves the route itself, before the
+# cn-split mangle hook can mark the packet, and the main table's default
+# points at the tunnel.  Without the /128 route below the handshake leaves
+# the WAN with a tunnel source address that cn2_nat_post does not rewrite,
+# so the peer drops it.  The route also pins the source address, so the
+# NETMAP rule turns it into the external prefix the peer expects.
+#
+# The address comes from the endpoint WireGuard already learned, because the
+# peer sends its own handshake and WireGuard roams with it.  That endpoint is
+# only trusted while the tunnel is up: a stale one keeps the handshake failing,
+# and a failed handshake never roams to the address the peer is really on.  Once
+# the last handshake is older than $STALE the DDNS name decides instead.
+PEER=Lc0z6r05uiUrPDvwj6LsRGDDF/9mVlk3cBKhnECtqmQ=
+HOST=ipv6.pek2.net186.eu.org
+PORT=10902
+IFACE=pppoe-wan
+CONF=/etc/cn-split-v6.sh
+STATE=/var/run/wg-home1-endpoint.route
+STALE=180
+
+resolve_ddns() {
+	nslookup "$HOST" 2>/dev/null | awk '/^Address/{v=$NF} END{print v}'
+}
+
+endpoint_addr() {
+	wg show WG_HOME1 endpoints 2>/dev/null | awk '{print $2}' \
+		| sed -n 's/^\[\(.*\)\]:[0-9]*$/\1/p'
+}
+
+handshake_fresh() {
+	hs=$(wg show WG_HOME1 latest-handshakes 2>/dev/null | awk 'NR==1{print $2}')
+	case "$hs" in
+		''|*[!0-9]*) return 1 ;;
+	esac
+	[ "$hs" -gt 0 ] || return 1
+	[ $(( $(date +%s) - hs )) -le "$STALE" ]
+}
+
+learned=$(endpoint_addr)
+if handshake_fresh; then
+	ip=$learned
+else
+	ip=$(resolve_ddns)
+	[ -n "$ip" ] || ip=$learned
+fi
+
+case "$ip" in
+	*.*:*) exit 0 ;;
+esac
+case "$ip" in
+	*:*) ;;
+	*) exit 0 ;;
+esac
+
+want="[$ip]:$PORT"
+[ "$learned" = "$ip" ] || wg set WG_HOME1 peer "$PEER" endpoint "$want"
+
+gw=$(ip -6 route show default dev "$IFACE" 2>/dev/null \
+	| awk '{for (i = 1; i <= NF; i++) if ($i == "via") { print $(i + 1); exit }}')
+[ -n "$gw" ] || exit 0
+
+lan=$(sed -n 's/^LAN_PFX=\(.*\)\/[0-9][0-9]*$/\1/p' "$CONF" 2>/dev/null | head -1)
+src=${lan:+${lan}1}
+[ -n "$src" ] || src=2602:2a3:12:dead::1
+
+old=$(cat "$STATE" 2>/dev/null)
+[ -n "$old" ] && [ "$old" != "$ip" ] && ip -6 route del "$old/128" 2>/dev/null
+ip -6 route replace "$ip/128" via "$gw" dev "$IFACE" src "$src" \
+	|| logger -t wg-home1 "route $ip/128 via $gw src $src failed"
+printf '%s\n' "$ip" > "$STATE"

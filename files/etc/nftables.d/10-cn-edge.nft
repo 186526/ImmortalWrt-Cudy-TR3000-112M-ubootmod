@@ -1,0 +1,26 @@
+chain cn_edge_dstnat {
+	type nat hook prerouting priority -120; policy accept;
+	meta nfproto ipv4 meta l4proto udp th dport 123 redirect to :123
+}
+
+chain cn_edge_srcnat {
+	type nat hook postrouting priority 90; policy accept;
+	oifname "DN42_WG" meta nfproto ipv4 masquerade
+}
+
+chain cn_edge_input {
+	type filter hook input priority -10; policy accept;
+	iifname "lo" tcp dport 8080 accept
+	iifname != "br-lan" tcp dport 8080 drop
+	ip6 daddr 2602:2a3:12:dead::1 meta l4proto udp th dport 41641 reject with icmpv6 type port-unreachable
+}
+
+chain cn_edge_output {
+	type filter hook output priority -10; policy accept;
+	ip6 saddr 2602:2a3:12:dead::1 meta l4proto udp th sport 41641 reject with icmpv6 type port-unreachable
+}
+
+chain cn_edge_mangle_out {
+	type route hook output priority -150; policy accept;
+	meta nfproto ipv6 meta l4proto udp th sport 41641 meta mark set 0x64
+}

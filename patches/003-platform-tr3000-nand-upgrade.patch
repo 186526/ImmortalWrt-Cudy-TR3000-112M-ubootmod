@@ -1,0 +1,18 @@
+--- a/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
++++ b/target/linux/mediatek/filogic/base-files/lib/upgrade/platform.sh
+@@ -75,7 +75,6 @@
+ 	cmcc,a10-ubootmod|\
+ 	cmcc,rax3000m|\
+ 	cmcc,rax3000me|\
+-	cudy,tr3000-v1-ubootmod|\
+ 	gatonetworks,gdsp|\
+ 	h3c,magic-nx30-pro|\
+ 	imou,lc-hx3001|\
+@@ -137,6 +136,7 @@
+ 		CI_KERNPART="linux"
+ 		nand_do_upgrade "$1"
+ 		;;
++	cudy,tr3000-v1-ubootmod|\
+ 	cudy,wr3000h-v1|\
+ 	cudy,wr3000p-v1)
+ 		CI_UBIPART="ubi"

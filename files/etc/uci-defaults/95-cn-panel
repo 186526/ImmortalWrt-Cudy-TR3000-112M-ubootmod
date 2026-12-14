@@ -1,0 +1,23 @@
+#!/bin/sh
+# 独立 uhttpd 实例承载出站分流面板，不改动 uhttpd.main 的 80/443
+[ -f /etc/config/uhttpd ] || exit 0
+
+uci -q delete uhttpd.cnpanel
+uci set uhttpd.cnpanel=uhttpd
+uci add_list uhttpd.cnpanel.listen_http='192.168.2.1:8080'
+# br-lan 的全局 IPv6 在 uhttpd 启动时未必已就绪，绑具体地址会静默失败，
+# 因此绑通配地址；其他接口的 8080 由 firewall.user 丢弃
+uci add_list uhttpd.cnpanel.listen_http='[::]:8080'
+uci set uhttpd.cnpanel.home='/www-cn-panel'
+uci set uhttpd.cnpanel.cgi_prefix='/cgi-bin'
+uci set uhttpd.cnpanel.index_page='index.html'
+uci set uhttpd.cnpanel.rfc1918_filter='0'
+uci set uhttpd.cnpanel.max_connections='32'
+uci set uhttpd.cnpanel.network_timeout='30'
+uci set uhttpd.cnpanel.script_timeout='60'
+uci set uhttpd.cnpanel.no_symlinks='1'
+uci commit uhttpd
+
+/etc/init.d/uhttpd enable
+/etc/init.d/uhttpd restart
+exit 0

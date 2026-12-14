@@ -1,0 +1,2 @@
+* * * * * /etc/cn-split-v6.sh
+*/2 * * * * /usr/sbin/wg-home1-endpoint

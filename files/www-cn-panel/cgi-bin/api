@@ -1,0 +1,492 @@
+#!/usr/bin/lua
+-- 出站分流 JSON 接口：GET cmd=state 读取实时状态，POST action=save|addprefix|delprefix 修改配置
+local CONF = "/etc/cn-split-v6"
+local LINES = CONF .. "/lines.conf"
+local PREFIXES = CONF .. "/prefixes.conf"
+local ASSIGN = CONF .. "/assign.conf"
+local STATE_FILE = "/var/run/cn-split-v6.state"
+local APPLY = "/etc/cn-split-v6.sh"
+local LAN_PFX = "2602:2a3:12:dead::/64"
+
+local function read_all(path)
+	local f = io.open(path, "r")
+	if not f then return nil end
+	local t = f:read("*a")
+	f:close()
+	return t
+end
+
+local function rows(path)
+	local t = read_all(path)
+	local out = {}
+	if not t then return out end
+	for line in t:gmatch("[^\r\n]+") do
+		if line:match("^%s*[^#%s]") then out[#out + 1] = line end
+	end
+	return out
+end
+
+local function split(line)
+	local out = {}
+	for part in (line .. "|"):gmatch("(.-)|") do out[#out + 1] = part end
+	return out
+end
+
+local function write_atomic(path, text)
+	local tmp = path .. ".tmp"
+	local f = io.open(tmp, "w")
+	if not f then return false end
+	f:write(text)
+	f:close()
+	return os.rename(tmp, path) ~= nil
+end
+
+local function run(cmd)
+	local h = io.popen(cmd .. " 2>&1")
+	if not h then return "" end
+	local out = h:read("*a")
+	h:close()
+	return out or ""
+end
+
+local function url_decode(s)
+	s = s:gsub("+", " ")
+	return (s:gsub("%%(%x%x)", function(h) return string.char(tonumber(h, 16)) end))
+end
+
+local function parse_form(q)
+	local t = {}
+	for pair in (q or ""):gmatch("[^&]+") do
+		local k, v = pair:match("^([^=]*)=(.*)$")
+		if not k then k, v = pair, "" end
+		t[url_decode(k)] = url_decode(v)
+	end
+	return t
+end
+
+local ESC = { ['"'] = '\\"', ["\\"] = "\\\\", ["\b"] = "\\b", ["\f"] = "\\f",
+	["\n"] = "\\n", ["\r"] = "\\r", ["\t"] = "\\t" }
+local function jstr(s)
+	return '"' .. s:gsub('[%z\1-\31\\"]', function(c)
+		return ESC[c] or string.format("\\u%04x", c:byte())
+	end) .. '"'
+end
+
+local function json(v)
+	local t = type(v)
+	if t == "nil" then return "null" end
+	if t == "number" then return tostring(v) end
+	if t == "boolean" then return v and "true" or "false" end
+	if t == "string" then return jstr(v) end
+	if t ~= "table" then return "null" end
+	local n, is_array = 0, true
+	for k in pairs(v) do
+		n = n + 1
+		if type(k) ~= "number" then is_array = false end
+	end
+	local out = {}
+	if is_array and n == #v then
+		for i = 1, #v do out[i] = json(v[i]) end
+		return "[" .. table.concat(out, ",") .. "]"
+	end
+	for k, val in pairs(v) do
+		out[#out + 1] = jstr(tostring(k)) .. ":" .. json(val)
+	end
+	return "{" .. table.concat(out, ",") .. "}"
+end
+
+local state = {}
+for _, line in ipairs(rows(STATE_FILE)) do
+	local k, v = line:match("^([%w_]+)=(.*)$")
+	if k then state[k] = v end
+end
+
+local lines, line_ids = {}, {}
+for _, l in ipairs(rows(LINES)) do
+	local f = split(l)
+	if f[1] and f[2] and f[5] and not lines[f[1]] then
+		lines[f[1]] = { id = f[1], label = f[2], iface = f[3], npt = f[4], mark = f[5], table = f[6] }
+		line_ids[#line_ids + 1] = f[1]
+	end
+end
+
+local prefixes = {}
+for _, l in ipairs(rows(PREFIXES)) do
+	local f = split(l)
+	if f[1] then prefixes[#prefixes + 1] = { prefix = f[1] } end
+end
+
+local assign = {}
+for _, l in ipairs(rows(ASSIGN)) do
+	local f = split(l)
+	if f[1] and f[2] and f[3] then
+		assign[#assign + 1] = { mac = f[1]:lower(), scope = f[2], line = f[3] }
+	end
+end
+
+local function line_prefix(l)
+	if l.npt == "pd" then return state["line_" .. l.id] or state.prefix or "" end
+	if l.npt == "lan" then return state.lan or LAN_PFX end
+	return l.npt
+end
+
+local function assign_row(mac, scope)
+	for _, a in ipairs(assign) do
+		if a.mac == mac and a.scope == scope then return a.line end
+	end
+	return nil
+end
+
+local function line_ok(id) return id ~= nil and lines[id] ~= nil end
+local function prefix_ok(p)
+	if not p or not p:find(":") then return false end
+	local addr, len = p:match("^([0-9a-fA-F:]+)/([0-9]+)$")
+	if addr then return tonumber(len) <= 128 end
+	return p:match("^[0-9a-fA-F:]+$") ~= nil
+end
+
+local function neighbour_mac(addr)
+	if not addr or not addr:match("^[0-9a-fA-F:%.]+$") then return nil end
+	local out = run("ip neigh show " .. addr .. " 2>/dev/null; ip -6 neigh show " .. addr .. " 2>/dev/null")
+	for line in out:gmatch("[^\r\n]+") do
+		local mac = line:match("lladdr%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+		if mac then return mac:lower() end
+	end
+	return nil
+end
+
+local function applied_addrs()
+	local seen = {}
+	for line in run("ip6tables -t mangle -S cn2_policy 2>/dev/null"):gmatch("[^\r\n]+") do
+		local addr = line:match("%-s%s+([%x:]+)")
+		if addr then seen[addr] = true end
+	end
+	return seen
+end
+
+local STATES = { REACHABLE = true, STALE = true, DELAY = true, PROBE = true,
+	PERMANENT = true, NOARP = true, FAILED = true, INCOMPLETE = true }
+
+local function host_names()
+	local by_mac, by_addr = {}, {}
+	local function mac_from_duid(duid)
+		local d = duid and duid:lower() or ""
+		if not (d:match("^00030001%x+$") or d:match("^00010001%x+$")) or #d < 12 then return nil end
+		local h = d:sub(-12)
+		return h:sub(1, 2) .. ":" .. h:sub(3, 4) .. ":" .. h:sub(5, 6) .. ":" ..
+			h:sub(7, 8) .. ":" .. h:sub(9, 10) .. ":" .. h:sub(11, 12)
+	end
+	for line in (read_all("/tmp/dhcp.leases") or ""):gmatch("[^\r\n]+") do
+		local mac, addr, name = line:match("^%S+%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)%s+(%S+)%s+(%S+)")
+		if mac and name ~= "*" and name ~= "" then
+			by_mac[mac] = name
+			by_addr[addr] = name
+		end
+	end
+	for line in (read_all("/tmp/hosts/odhcpd") or ""):gmatch("[^\r\n]+") do
+		local addr, name = line:match("^(%S+)%s+(%S+)$")
+		if addr and addr:match(":") then
+			if name and name ~= "-" then by_addr[addr] = name end
+		elseif line:match("^#") then
+			local duid, host = line:match("^#%s+%S+%s+(%S+)%s+%S+%s+(%S+)")
+			if duid and host and host ~= "-" and host ~= "" then
+				local mac = mac_from_duid(duid)
+				if mac then by_mac[mac] = host end
+			end
+		end
+	end
+	return by_mac, by_addr
+end
+
+local function host_list()
+	local by_mac, by_addr = host_names()
+	local out = run("ip -6 neigh show dev br-lan 2>/dev/null")
+	local list, index = {}, {}
+	for line in out:gmatch("[^\r\n]+") do
+		local addr, mac = line:match("^(%S+)%s+lladdr%s+(%x%x:%x%x:%x%x:%x%x:%x%x:%x%x)")
+		if addr and mac and not addr:match("^fe80:") then
+			mac = mac:lower()
+			local st = "UNKNOWN"
+			for token in line:gmatch("%u+") do
+				if STATES[token] then st = token end
+			end
+			local h = index[mac]
+			if not h then
+				h = { mac = mac, addrs = {}, state = st }
+				index[mac] = h
+				list[#list + 1] = h
+			end
+			h.addrs[#h.addrs + 1] = addr
+			if st ~= "UNKNOWN" then h.state = st end
+		end
+	end
+	for _, h in ipairs(list) do
+		h.name = by_mac[h.mac] or ""
+		if h.name == "" then
+			for _, a in ipairs(h.addrs) do
+				if by_addr[a] then h.name = by_addr[a]; break end
+			end
+		end
+	end
+	return list
+end
+
+local function scopes_for(mac)
+	local out = {}
+	out.cn = assign_row(mac, "cn") or assign_row("*", "cn") or ""
+	out["default"] = assign_row(mac, "default") or assign_row("*", "default") or ""
+	for _, p in ipairs(prefixes) do
+		out[p.prefix] = assign_row(mac, p.prefix) or ""
+	end
+	return out
+end
+
+local function remove_row(mac, scope)
+	local keep, removed = {}, false
+	for _, a in ipairs(assign) do
+		if a.mac == mac and a.scope == scope then removed = true
+		else keep[#keep + 1] = a end
+	end
+	assign = keep
+	return removed
+end
+
+local function upsert(mac, scope, line)
+	for i, a in ipairs(assign) do
+		if a.mac == mac and a.scope == scope then
+			assign[i] = { mac = mac, scope = scope, line = line }
+			return
+		end
+	end
+	assign[#assign + 1] = { mac = mac, scope = scope, line = line }
+end
+
+local function write_assign()
+	local sorted = {}
+	for _, a in ipairs(assign) do sorted[#sorted + 1] = a end
+	table.sort(sorted, function(x, y)
+		if x.mac ~= y.mac then return x.mac < y.mac end
+		return x.scope < y.scope
+	end)
+	local buf = { "# mac|scope|line_id", "# scope: cn | default | <prefix listed in prefixes.conf>",
+		"# * is the rule for devices without their own rows." }
+	for _, a in ipairs(sorted) do
+		buf[#buf + 1] = string.format("%s|%s|%s", a.mac, a.scope, a.line)
+	end
+	assign = sorted
+	return write_atomic(ASSIGN, table.concat(buf, "\n") .. "\n")
+end
+
+local function write_prefixes()
+	local buf = { "# prefix", "# Shared list of custom destinations; a host only follows a prefix it has its own assign row for." }
+	for _, item in ipairs(prefixes) do
+		buf[#buf + 1] = item.prefix
+	end
+	return write_atomic(PREFIXES, table.concat(buf, "\n") .. "\n")
+end
+
+local function scope_updates(params)
+	local out = {}
+	if params.scope_cn and params.scope_cn ~= "" then
+		out[#out + 1] = { scope = "cn", line = params.scope_cn }
+	end
+	if params.scope_default and params.scope_default ~= "" then
+		out[#out + 1] = { scope = "default", line = params.scope_default }
+	end
+	for i, p in ipairs(prefixes) do
+		local v = params["scope_pfx_" .. p.prefix] or params["scope_prefix_" .. i]
+		if v and v ~= "" then out[#out + 1] = { scope = p.prefix, line = v } end
+	end
+	return out
+end
+
+local function mac_online(mac)
+	for _, h in ipairs(host_list()) do
+		if h.mac == mac then return true end
+	end
+	return false
+end
+
+
+local function iface_stat(iface, name)
+	local v = read_all("/sys/class/net/" .. iface .. "/statistics/" .. name)
+	return tonumber((v or "0"):match("%d+")) or 0
+end
+
+local function iface_up(iface)
+	local v = read_all("/sys/class/net/" .. iface .. "/flags")
+	local hex = v and v:match("0x(%x+)")
+	return hex ~= nil and tonumber(hex, 16) % 2 == 1
+end
+
+local function line_view()
+	local out = {}
+	for _, id in ipairs(line_ids) do
+		local l = lines[id]
+		out[#out + 1] = {
+			id = l.id, label = l.label, iface = l.iface, prefix = line_prefix(l),
+			mark = l.mark, table = tonumber(l.table) or 0,
+			up = iface_up(l.iface),
+			tx_bytes = iface_stat(l.iface, "tx_bytes"),
+			rx_bytes = iface_stat(l.iface, "rx_bytes"),
+		}
+	end
+	return out
+end
+
+local function respond(t)
+	io.write("Content-Type: application/json; charset=utf-8\r\nCache-Control: no-store\r\n\r\n")
+	io.write(json(t))
+end
+
+local method = os.getenv("REQUEST_METHOD") or "GET"
+local params = parse_form(os.getenv("QUERY_STRING"))
+if method == "POST" then
+	local len = tonumber(os.getenv("CONTENT_LENGTH") or "0") or 0
+	local body = len > 0 and io.read(len) or ""
+	params = parse_form(body)
+end
+
+local remote = os.getenv("REMOTE_ADDR") or ""
+local action = params.action or ""
+
+if action ~= "" then
+	local err, message
+	local targets = {}
+	local mac = neighbour_mac(remote)
+	if action == "save" then
+		if mac then targets[1] = mac else err = "未识别到本机 MAC，请用内网地址打开" end
+	elseif action == "batch" then
+		for m in (params.macs or ""):gmatch("[^,]+") do
+			m = m:lower()
+			if not mac_online(m) then
+				err = "主机不在线：" .. m
+				break
+			end
+			targets[#targets + 1] = m
+		end
+		if not err and #targets == 0 then err = "未选择主机" end
+	elseif action == "defaults" then
+		targets[1] = "*"
+	elseif action == "addprefix" or action == "delprefix" then
+		if not mac then err = "未识别到本机 MAC，请用内网地址打开" end
+	end
+
+	if not err and (action == "save" or action == "batch" or action == "defaults") then
+		local updates = scope_updates(params)
+		if #updates == 0 and action ~= "save" then err = "请选择要修改的线路" end
+		for _, u in ipairs(updates) do
+			if not err and not line_ok(u.line) then err = "线路无效：" .. u.scope end
+		end
+		if not err then
+			for _, target in ipairs(targets) do
+				for _, u in ipairs(updates) do upsert(target, u.scope, u.line) end
+			end
+			if action == "save" then
+				for _, p in ipairs(prefixes) do
+					if params["scope_pfx_" .. p.prefix] == "" then remove_row(mac, p.prefix) end
+				end
+			end
+			if not write_assign() then
+				err = "写入 assign.conf 失败"
+			elseif action == "save" then
+				message = "已保存"
+			elseif action == "defaults" then
+				message = "已保存新设备默认线路"
+			else
+				message = "已更新 " .. #targets .. " 台主机"
+			end
+		end
+	elseif action == "addprefix" then
+		local p = (params.new_prefix or ""):match("^%s*(.-)%s*$")
+		if not prefix_ok(p) then
+			err = "前缀格式无效"
+		elseif not line_ok(params.new_line) then
+			err = "线路无效"
+		else
+			local known = false
+			for _, item in ipairs(prefixes) do
+				if item.prefix == p then known = true end
+			end
+			if not known then prefixes[#prefixes + 1] = { prefix = p } end
+			upsert(mac, p, params.new_line)
+			if write_prefixes() and write_assign() then
+				message = "已为当前主机设置 " .. p
+			else
+				err = "写入配置失败"
+			end
+		end
+	elseif action == "delprefix" then
+		local p = params.prefix or ""
+		local others = false
+		for _, a in ipairs(assign) do
+			if a.scope == p and a.mac ~= mac then others = true end
+		end
+		if others then
+			err = "其他主机仍在使用该前缀"
+		else
+			remove_row(mac, p)
+			local keep = {}
+			for _, item in ipairs(prefixes) do
+				if item.prefix ~= p then keep[#keep + 1] = item end
+			end
+			prefixes = keep
+			local wrote = write_assign()
+			if wrote then wrote = write_prefixes() end
+			if wrote then message = "已删除 " .. p else err = "写入配置失败" end
+		end
+	elseif not err then
+		err = "未知操作"
+	end
+	if err then
+		respond({ ok = false, error = err })
+		return
+	end
+	run(APPLY)
+	respond({ ok = true, message = message or "已保存" })
+	return
+end
+
+local lan = state.lan or LAN_PFX
+local mac = neighbour_mac(remote)
+local mine = { ok = mac ~= nil, addr = remote, mac = mac or "", addrs = {}, ipv6 = "" }
+if mac then
+	local hosts = host_list()
+	for _, h in ipairs(hosts) do
+		if h.mac == mac then
+			mine.addrs = h.addrs
+			mine.ipv6 = h.addrs[1] or ""
+		end
+	end
+	if mine.ipv6 == "" and not remote:match("^fe80:") and remote:find(":") then mine.ipv6 = remote end
+end
+
+local applied = applied_addrs()
+local host_out = {}
+for _, h in ipairs(host_list()) do
+	local applied_any = false
+	for _, a in ipairs(h.addrs) do
+		if applied[a] then applied_any = true end
+	end
+	host_out[#host_out + 1] = {
+		addr = h.addrs[1] or "", mac = h.mac, state = h.state, name = h.name or "",
+		addrs = h.addrs, applied = applied_any, scopes = scopes_for(h.mac),
+	}
+end
+
+local mine_scopes = {}
+if mac then mine_scopes = scopes_for(mac) end
+
+local global = { cn = assign_row("*", "cn") or "", ["default"] = assign_row("*", "default") or "" }
+
+respond({
+	now = os.time(),
+	me = mine,
+	lan = lan,
+	active = state.active == "1",
+	gateway = state.gateway or "",
+	lines = line_view(),
+	prefixes = prefixes,
+	assign = { mine = mine_scopes, global = global },
+	hosts = host_out,
+})
