@@ -10,7 +10,7 @@
 +	kmod-nft-core kmod-nft-nat kmod-nft-fib kmod-nft-offload kmod-nft-fullcone \
 +	ppp ppp-mod-pppoe kmod-ppp kmod-pppoe \
 +	wireguard-tools kmod-wireguard \
-+	ip-full tc-full kmod-sched-core kmod-sched-bpf kmod-veth \
++	ip-full tc-full kmod-sched-core kmod-sched kmod-sched-bpf kmod-veth \
 +	kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap \
 +	mosdns v2ray-geoip v2ray-geosite \
 +	uhttpd uhttpd-mod-lua lua curl ca-bundle \

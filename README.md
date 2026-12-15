@@ -80,10 +80,13 @@ together with the cn-panel 8080 input filter.
 
 ## Tuning
 
-The image carries `kmod-tcp-bbr`, `kmod-zram` (compressor `lzo-rle`, selected
-by default), `kmod-lib-lzo` and `zram-swap`; all four are built from the same
-kernel tree as the image, because a module downloaded from the release `kmods`
-feed carries the wrong `vermagic` for a locally built kernel.
+The image carries `kmod-tcp-bbr`, `kmod-sched`, `kmod-zram` (compressor
+`lzo-rle`, selected by default), `kmod-lib-lzo` and `zram-swap`; all of them
+are built from the same kernel tree as the image, because a module downloaded
+from the release `kmods` feed carries the wrong `vermagic` for a locally built
+kernel. `kmod-sched` is what provides `sch_fq.ko`: the target's base config
+has `CONFIG_NET_SCH_FQ` unset, so without that package the
+`default_qdisc=fq` below is rejected and the kernel keeps `pfifo_fast`.
 
 `/etc/config/system` sets `zram_size_mb='128'`, `zram_comp_algo='lzo-rle'` and
 `zram_priority='100'`. The upstream formula (`MemTotal / 2048`) would give
@@ -102,9 +105,11 @@ from the 208 KiB kernel default, and sets `vm.swappiness=100` /
 `packet_steering` is already enabled in `files/etc/config/network`; the
 `packet_steering` init script distributes flows across the two A53 cores.
 
-`kmod-sched-cake` is available but no `tc` shaping is configured: the WAN is
-PPPoE with an unknown rate, and cake without a correct bandwidth estimate
-hurts more than fq_codel. Configure it only after measuring the line.
+No `tc` shaping is configured: the WAN is PPPoE with an unknown rate, and a
+shaper without a correct bandwidth estimate hurts more than the default
+`fq_codel` on the WAN device. Configure one only after measuring the line;
+`kmod-sched-cake` is not installed, so adding cake means adding that package
+first.
 
 ## Verified with emulation, not on the router
 

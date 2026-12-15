@@ -59,7 +59,7 @@ jobs:
           cd openwrt
           make defconfig
           grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3000-v1-ubootmod=y$' .config
-          grep -E '^CONFIG_PACKAGE_(mosdns|v2ray-geoip|v2ray-geosite|luci-proto-wireguard|uhttpd-mod-lua|kmod-sched-bpf|kmod-nft-fullcone|kmod-tcp-bbr|kmod-zram|kmod-lib-lzo|zram-swap)=y$' .config
+          grep -E '^CONFIG_PACKAGE_(mosdns|v2ray-geoip|v2ray-geosite|luci-proto-wireguard|uhttpd-mod-lua|kmod-sched|kmod-sched-bpf|kmod-nft-fullcone|kmod-tcp-bbr|kmod-zram|kmod-lib-lzo|zram-swap)=y$' .config
           # Kernel options from a KernelPackage are not named CONFIG_<pkg>;
           # verify them in the generated kernel config after the first build
           # stage instead. Selecting the packages above is what pulls them in.
@@ -110,7 +110,7 @@ jobs:
           # check the image itself: the manifest lists what it was built with,
           # and the squashfs holds the actual modules and config files.
           manifest=$(ls openwrt/bin/targets/*/*/*.manifest | head -1)
-          for pkg in kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap; do
+          for pkg in kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap kmod-sched; do
             grep -qE "^${pkg} - " "$manifest" || { echo "manifest lacks $pkg"; exit 1; }
           done
 
@@ -121,7 +121,7 @@ jobs:
           rootfs="$work/rootfs"
           moddir=$(ls -d "$rootfs"/lib/modules/*/ | head -1)
 
-          for mod in tcp_bbr zram zsmalloc; do
+          for mod in tcp_bbr zram zsmalloc sch_fq; do
             [ -f "$moddir/$mod.ko" ] || { echo "image lacks $mod.ko"; exit 1; }
           done
           # lzo and its variants are built into the kernel, not separate files.
