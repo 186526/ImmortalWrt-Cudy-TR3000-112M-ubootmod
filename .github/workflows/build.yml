@@ -66,6 +66,15 @@ jobs:
           cd openwrt
           make download -j"$(nproc)"
 
+      - name: Generate mosdns rule lists
+        run: |
+          geosite=$(ls openwrt/dl/dlc.dat.* | head -1)
+          geoip=$(ls openwrt/dl/geoip.dat.* | head -1)
+          echo "geosite=$geosite geoip=$geoip"
+          mkdir -p openwrt/files/etc/mosdns/rule
+          python3 scripts/build-geodata.py --geosite "$geosite" --geoip "$geoip" \
+            --out openwrt/files/etc/mosdns/rule
+
       - name: Build
         run: |
           cd openwrt

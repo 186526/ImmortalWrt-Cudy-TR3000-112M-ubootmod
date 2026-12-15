@@ -156,9 +156,11 @@ local function neighbour_mac(addr)
 end
 
 local function applied_addrs()
+	-- This firmware has no iptables: cn-split-v6.sh installs its policy in the
+	-- nft table ip6 cn_split_v6, so read the per-host source matches from there.
 	local seen = {}
-	for line in run("ip6tables -t mangle -S cn2_policy 2>/dev/null"):gmatch("[^\r\n]+") do
-		local addr = line:match("%-s%s+([%x:]+)")
+	for line in run("nft list chain ip6 cn_split_v6 cn2_policy 2>/dev/null"):gmatch("[^\r\n]+") do
+		local addr = line:match("ip6 saddr%s+([%x:]+)")
 		if addr then seen[addr] = true end
 	end
 	return seen
