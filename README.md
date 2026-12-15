@@ -113,13 +113,14 @@ first.
 
 ## Verified with emulation, not on the router
 
-The image was exercised on an x86_64 host in two ways: by chrooting into the
+The image was exercised on an x86_64 host three ways: by chrooting into the
 extracted squashfs root and running its aarch64 binaries through `qemu-aarch64`
-binfmt, and by booting an Alpine aarch64 kernel under `qemu-system-aarch64`
-(`-M virt -cpu cortex-a53`) with the image's userspace, its kernel modules and
-its own `nft` 1.1.1 on top. The guest checks below ran against a generated
-dnsmasq config, the ruleset `cn-split-v6.sh` emits, and shims for
-`ubus`/`ip`/`wg`:
+binfmt; by booting an Alpine aarch64 kernel under `qemu-system-aarch64`
+(`-M virt -cpu cortex-a53`) with the image's userspace and its own `nft` 1.1.1
+on top; and by booting ImmortalWrt's `armsr/armv8` 24.10.7 kernel, which is the
+same source tree and vermagic, and running the image's `cn-split-v6.sh` inside
+it. The guest checks below ran against a generated dnsmasq config, the ruleset
+`cn-split-v6.sh` emits, and shims for `ubus`/`ip`/`wg`:
 
 - `nft -f` of that ruleset, run by the image's own `nft` 1.1.1 inside the
   guest, applies with no diagnostics and lists one `ip6 cn_split_v6` table
@@ -154,6 +155,17 @@ dnsmasq config, the ruleset `cn-split-v6.sh` emits, and shims for
   the `/128` route with `src 2602:2a3:12:dead::1`.
 - The panel CGI reports `"applied": true` for a host whose address appears in
   the policy chain.
+
+`tools/guest-check.sh` reproduces the third run: it downloads the `armsr`
+kernel and rootfs, builds an overlay from the image's own squashfs, and runs
+the image's `cn-split-v6.sh` inside a chroot. There the image's `nft` 1.1.1
+builds `ip6 cn_split_v6` and lists the DN42 rows described above.
+
+That run cannot reproduce the router's interfaces: the virt machine has one
+NIC and netifd's bridge never leaves `operstate down`, so `ip -6 route replace`
+for the per-line tables fails and the script exits 1 after the table is
+written. Only the nft half is meaningful from it; route installation and
+anything that depends on a real `br-lan` remain unverified.
 
 Not covered: UBI erase-block writes, first boot of the real kernel, wireless
 driver bring-up, PPE hardware offload and fullcone, and any throughput or
