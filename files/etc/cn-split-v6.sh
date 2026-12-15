@@ -300,6 +300,29 @@ emit_set() {
 	printf '\t\t}\n\t}\n'
 }
 
+# nft only accepts a constant right operand in "|", so the connmark/packet-mark
+# round trip is written as one rule per mark instead of masking in ct mark.
+emit_mark_list() {
+	{ awk -F'|' '{ print $5 }' "$WORK/lines"; printf '%s\n' "$NATIVE_MARK"; } | sort -u
+}
+# Copy the connmark's line byte into the packet mark for established flows.
+emit_pre_restore() {
+	local mark
+	for mark in $(emit_mark_list); do
+		printf '\t\tct state established,related ct mark & 0xff == %s meta mark set meta mark & 0xffffff00 | %s\n' \
+			"$mark" "$mark"
+	done
+}
+# Record the packet mark in the connmark so reply traffic keeps the line.  Only
+# the marks configured in lines.conf are recognised: nft needs a constant right
+# operand in "|", so there is one rule per mark instead of a masked copy.
+emit_post_restore() {
+	local mark
+	for mark in $(emit_mark_list); do
+		printf '\t\tmeta mark & 0xff == %s ct mark set ct mark & 0xffffff00 | %s\n' "$mark" "$mark"
+	done
+}
+
 # Build the complete nft ruleset.  $1 is 1 while the safety block rejects CN
 # destinations, 0 once routing and policy rules are in place.
 build_table() {
@@ -310,7 +333,7 @@ build_table() {
 
 		printf '\tchain cn2_pre {\n\t\ttype filter hook prerouting priority -150; policy accept;\n'
 		if [ "$active" = 1 ]; then
-			printf '\t\tct state established,related meta mark set meta mark & 0xffffff00 | ct mark & 0xff\n'
+			emit_pre_restore
 			while IFS='|' read -r id label iface npt mark table; do
 				resolved=$(resolve_npt "$npt")
 				[ -n "$resolved" ] || continue
@@ -391,7 +414,7 @@ build_table() {
 
 		printf '\tchain cn2_post {\n\t\ttype filter hook postrouting priority -150; policy accept;\n'
 		if [ "$active" = 1 ]; then
-			printf '\t\tmeta mark & 0xff != 0 ct mark set ct mark & 0xffffff00 | meta mark & 0xff\n'
+			emit_post_restore
 		fi
 		printf '\t}\n'
 

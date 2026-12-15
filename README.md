@@ -108,10 +108,22 @@ hurts more than fq_codel. Configure it only after measuring the line.
 
 ## Verified with emulation, not on the router
 
-The image was exercised on an x86_64 host by chrooting into the extracted
-squashfs root and running its aarch64 binaries through `qemu-aarch64` binfmt,
-with a generated dnsmasq config, a real `nft -c` check of the ruleset that
-`cn-split-v6.sh` emits, and shims for `ubus`/`ip`/`wg`:
+The image was exercised on an x86_64 host in two ways: by chrooting into the
+extracted squashfs root and running its aarch64 binaries through `qemu-aarch64`
+binfmt, and by booting an Alpine aarch64 kernel under `qemu-system-aarch64`
+(`-M virt -cpu cortex-a53`) with the image's userspace, its kernel modules and
+its own `nft` 1.1.1 on top. The guest checks below ran against a generated
+dnsmasq config, the ruleset `cn-split-v6.sh` emits, and shims for
+`ubus`/`ip`/`wg`:
+
+- `nft -f` of that ruleset, run by the image's own `nft` 1.1.1 inside the
+  guest, applies with no diagnostics and lists one `ip6 cn_split_v6` table
+  with 2042 merged CHN prefixes, `dnat ip6 prefix`/`snat ip6 prefix` pairs for
+  every line and `meta mark set 0x4a` for DN42. Earlier builds wrote the
+  connmark round trip as `... & 0xffffff00 | ct mark & 0xff`; 1.1.1 rejects a
+  non-constant right operand in `|`, so those two rules are now emitted as one
+  constant rule per mark in `lines.conf`. The host `nft` 1.1.7 accepts the old
+  form, which is why the earlier chroot-only check passed it.
 
 - mosdns starts with the shipped `/etc/mosdns/config.yaml`, answers
   `www.baidu.com` from the domestic resolver and returns NXDOMAIN for
@@ -121,7 +133,7 @@ with a generated dnsmasq config, a real `nft -c` check of the ruleset that
   `rev_server` entries resolve DN42 PTR records.
 - `fw4 check` passes, including `/etc/nftables.d/10-cn-edge.nft`.
 - `cn-split-v6.sh` builds its table from the shipped `chnv6.ipset`
-  (3127 prefixes) and the resulting 3264-line ruleset passes `nft -c`:
+  (3127 prefixes) and the resulting ruleset is accepted by the image's `nft`:
   DN42 traffic is marked `0x4a`, DNATed into `2602:2a3:12:dead::/64` and
   SNATed back to `fd68:91ed:19ac:b1ae::/64`.
 - `wg-home1-endpoint` keeps a fresh learned endpoint untouched and installs
