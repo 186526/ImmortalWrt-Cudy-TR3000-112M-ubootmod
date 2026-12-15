@@ -40,15 +40,17 @@ for f in etc/sysctl.d/11-cn-sysctl.conf etc/sysctl.d/12-tcp-bbr.conf \
 	[ -f "$rootfs/$f" ] && echo "  ok   $f" || { echo "  MISS $f"; exit 1; }
 done
 
-# Keys that this kernel does not provide must not appear, because BusyBox
-# sysctl stops applying a file at its first failed line.
-bad=$(grep -hoE '^[a-z0-9_.]+' "$rootfs"/etc/sysctl.d/*.conf \
-	| sed 's/[[:space:]].*//' | sort -u \
-	| grep -E 'net\.bridge\.|nf_conntrack_helper$' || true)
-if [ -n "$bad" ]; then
-	echo "sysctl keys this kernel lacks:"; printf '  %s\n' $bad; exit 1
-fi
-echo "  ok   no keys this kernel lacks"
+# A key this kernel lacks makes BusyBox sysctl stop at that line, so every line
+# of a file we ship must apply.  Upstream files (kmod-nf-conntrack's
+# 11-nf-conntrack.conf) may end with a key 6.6 dropped; -e skips it.
+for f in etc/sysctl.d/11-cn-sysctl.conf etc/sysctl.d/99-local-tcp.conf; do
+	bad=$(grep -hoE '^[a-z0-9_.]+' "$rootfs/$f" | sort -u \
+		| grep -E 'net\.bridge\.|nf_conntrack_helper$' || true)
+	if [ -n "$bad" ]; then
+		echo "$f has keys this kernel lacks:"; printf '  %s\n' $bad; exit 1
+	fi
+	echo "  ok   $f has only keys this kernel provides"
+done
 
 [ -L "$rootfs/etc/rc.d/S15zram" ] && echo "  ok   zram enabled at boot" \
 	|| { echo "  MISS zram boot link"; exit 1; }

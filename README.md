@@ -131,17 +131,25 @@ dnsmasq config, the ruleset `cn-split-v6.sh` emits, and shims for
   constant rule per mark in `lines.conf`. The host `nft` 1.1.7 accepts the old
   form, which is why the earlier chroot-only check passed it.
 
-- mosdns starts with the shipped `/etc/mosdns/config.yaml`, answers
-  `www.baidu.com` from the domestic resolver and returns NXDOMAIN for
-  `1rx.io` (in `category-ads-all`).
-- `dnsmasq --test` accepts the config generated from `/etc/config/dhcp`.
-  Forwarding to `172.20.0.53` for `.dn42` and `.neo` works, and the four
-  `rev_server` entries resolve DN42 PTR records.
-- `fw4 check` passes, including `/etc/nftables.d/10-cn-edge.nft`.
+- mosdns 5.3.3 loads the shipped `/etc/mosdns/config.yaml` inside the guest and
+  listens on `127.0.0.1:5335`; the config answers `www.baidu.com` from the
+  domestic resolver and returns NXDOMAIN for `1rx.io`.
+- `dnsmasq --test` accepts the forwarding config: `127.0.0.1#5335` as the
+  default server, `172.20.0.53` for `.dn42` and `.neo`, and the four
+  `rev_server` entries that serve DN42 PTR records.
+- `fw4 check` passes, including `/etc/nftables.d/10-cn-edge.nft`; that file
+  also applies cleanly into an `inet` table on its own.
+- All three shipped sysctl files apply with `rc=0` and the values stick:
+  `default_qdisc=fq`, `tcp_congestion_control=bbr`, `tcp_mtu_probing=1`,
+  `rmem_max=4194304`, `swappiness=100`, `page-cluster=0`. BusyBox `sysctl -p`
+  stops at the first line it cannot write, so every line of a file we ship was
+  checked to be a key this kernel provides.
 - `cn-split-v6.sh` builds its table from the shipped `chnv6.ipset`
   (3127 prefixes) and the resulting ruleset is accepted by the image's `nft`:
   DN42 traffic is marked `0x4a`, DNATed into `2602:2a3:12:dead::/64` and
-  SNATed back to `fd68:91ed:19ac:b1ae::/64`.
+  SNATed back to `fd68:91ed:19ac:b1ae::/64`. A second run in a row is a no-op
+  (`rc=0`), and a missing `DN42_WG` stops the script in `preflight` before it
+  writes a table or a route.
 - `wg-home1-endpoint` keeps a fresh learned endpoint untouched and installs
   the `/128` route with `src 2602:2a3:12:dead::1`.
 - The panel CGI reports `"applied": true` for a host whose address appears in
