@@ -78,6 +78,34 @@ On first boot `95-cn-panel` creates the `uhttpd.cnpanel` instance on 8080 and
 keeps `masq=0` and gets IPv4 masquerade from `/etc/nftables.d/10-cn-edge.nft`
 together with the cn-panel 8080 input filter.
 
+## Tuning
+
+The image carries `kmod-tcp-bbr`, `kmod-zram` (compressor `lzo-rle`, selected
+by default), `kmod-lib-lzo` and `zram-swap`; all four are built from the same
+kernel tree as the image, because a module downloaded from the release `kmods`
+feed carries the wrong `vermagic` for a locally built kernel.
+
+`/etc/config/system` sets `zram_size_mb='128'`, `zram_comp_algo='lzo-rle'` and
+`zram_priority='100'`. The upstream formula (`MemTotal / 2048`) would give
+242 MiB on this 496 MiB router, which leaves little room for the page cache
+that backs the 3127-prefix nft set and the mosdns domain lists; 128 MiB
+keeps swap at a quarter of RAM. zram never writes to flash, so the 112 MiB
+UBI keeps its write endurance.
+
+`/etc/sysctl.d/99-local-tcp.conf` keeps `default_qdisc=fq` (BBR paces against
+it), enables `tcp_mtu_probing` for the PPPoE 1492 and WireGuard 1280/1440
+paths, turns off `tcp_slow_start_after_idle`, raises socket buffer maxima
+from the 208 KiB kernel default, and sets `vm.swappiness=100` /
+`vm.page-cluster=0` for the zram device. `kmod-tcp-bbr` itself installs
+`/etc/sysctl.d/12-tcp-bbr.conf` with `tcp_congestion_control=bbr`.
+
+`packet_steering` is already enabled in `files/etc/config/network`; the
+`packet_steering` init script distributes flows across the two A53 cores.
+
+`kmod-sched-cake` is available but no `tc` shaping is configured: the WAN is
+PPPoE with an unknown rate, and cake without a correct bandwidth estimate
+hurts more than fq_codel. Configure it only after measuring the line.
+
 ## Verified with emulation, not on the router
 
 The image was exercised on an x86_64 host by chrooting into the extracted

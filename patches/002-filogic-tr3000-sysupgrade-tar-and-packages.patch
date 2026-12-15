@@ -1,6 +1,6 @@
 --- a/target/linux/mediatek/image/filogic.mk
 +++ b/target/linux/mediatek/image/filogic.mk
-@@ -853,19 +853,25 @@
+@@ -853,19 +853,26 @@
    DEVICE_VARIANT := v1 (OpenWrt U-Boot layout)
    DEVICE_DTS := mt7981b-cudy-tr3000-v1-ubootmod
    DEVICE_DTS_DIR := ../dts
@@ -11,6 +11,7 @@
 +	ppp ppp-mod-pppoe kmod-ppp kmod-pppoe \
 +	wireguard-tools kmod-wireguard \
 +	ip-full tc-full kmod-sched-core kmod-sched-bpf kmod-veth \
++	kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap \
 +	mosdns v2ray-geoip v2ray-geosite \
 +	uhttpd uhttpd-mod-lua lua curl ca-bundle \
 +	luci-base luci-proto-wireguard luci-proto-ppp

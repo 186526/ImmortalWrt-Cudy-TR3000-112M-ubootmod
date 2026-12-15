@@ -2,6 +2,9 @@ config system
 	option hostname 'QWRT'
 	option timezone 'CST-8'
 	option zonename 'Asia/Shanghai'
+	option zram_size_mb '128'
+	option zram_comp_algo 'lzo-rle'
+	option zram_priority '100'
 
 config timeserver 'ntp'
 	list server 'ntp.tencent.com'

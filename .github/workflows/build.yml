@@ -59,7 +59,10 @@ jobs:
           cd openwrt
           make defconfig
           grep -E '^CONFIG_TARGET_mediatek_filogic_DEVICE_cudy_tr3000-v1-ubootmod=y$' .config
-          grep -E '^CONFIG_PACKAGE_(mosdns|v2ray-geoip|v2ray-geosite|luci-proto-wireguard|uhttpd-mod-lua|kmod-sched-bpf|kmod-nft-fullcone)=y$' .config
+          grep -E '^CONFIG_PACKAGE_(mosdns|v2ray-geoip|v2ray-geosite|luci-proto-wireguard|uhttpd-mod-lua|kmod-sched-bpf|kmod-nft-fullcone|kmod-tcp-bbr|kmod-zram|kmod-lib-lzo|zram-swap)=y$' .config
+          for opt in CONFIG_TCP_CONG_BBR CONFIG_ZRAM CONFIG_ZSMALLOC CONFIG_ZRAM_DEF_COMP_LZORLE; do
+            grep -qE "^$opt=y$" .config || { echo "missing $opt"; exit 1; }
+          done
 
       - name: Download sources
         run: |
