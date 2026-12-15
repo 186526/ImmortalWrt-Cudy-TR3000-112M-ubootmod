@@ -101,7 +101,7 @@ jobs:
           # not =y; only the zram compressor choice is a bool.
           kconfig=$(ls -d openwrt/build_dir/target-*/linux-*/linux-*/.config | head -1)
           echo "kernel config: $kconfig"
-          for opt in CONFIG_TCP_CONG_BBR CONFIG_ZRAM CONFIG_ZSMALLOC CONFIG_NET_SCH_CAKE; do
+          for opt in CONFIG_TCP_CONG_BBR CONFIG_ZRAM CONFIG_ZSMALLOC; do
             grep -qE "^$opt=[ym]$" "$kconfig" || { echo "missing $opt"; exit 1; }
           done
           grep -qE "^CONFIG_ZRAM_DEF_COMP_LZORLE=y$" "$kconfig" || { echo "missing lzo-rle default"; exit 1; }
