@@ -106,10 +106,33 @@ jobs:
           done
           grep -qE "^CONFIG_ZRAM_DEF_COMP_LZORLE=y$" "$kconfig" || { echo "missing lzo-rle default"; exit 1; }
 
-          for ipk in kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap; do
-            found=$( (ls openwrt/bin/targets/*/*/${ipk}_*.ipk \
-                        openwrt/bin/targets/*/*/kmods/${ipk}_*.ipk \
-                        openwrt/bin/packages/*/*/${ipk}_*.ipk 2>/dev/null || true) | head -1)
-            [ -n "$found" ] || { echo "missing packaged $ipk"; exit 1; }
-            echo "packaged: $(basename "$found")"
+          # The per-package .ipk files are not published next to the image, so
+          # check the image itself: the manifest lists what it was built with,
+          # and the squashfs holds the actual modules and config files.
+          manifest=$(ls openwrt/bin/targets/*/*/*.manifest | head -1)
+          for pkg in kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap; do
+            grep -qE "^${pkg} - " "$manifest" || { echo "manifest lacks $pkg"; exit 1; }
           done
+
+          image=$(ls openwrt/bin/targets/*/*/*squashfs-sysupgrade.bin | head -1)
+          work=$(mktemp -d)
+          tar -xf "$image" -C "$work"
+          unsquashfs -q -ignore-errors -d "$work/rootfs" "$work"/sysupgrade-*/root >/dev/null 2>&1 || true
+          rootfs="$work/rootfs"
+          moddir=$(ls -d "$rootfs"/lib/modules/*/ | head -1)
+
+          for mod in tcp_bbr zram zsmalloc; do
+            [ -f "$moddir/$mod.ko" ] || { echo "image lacks $mod.ko"; exit 1; }
+          done
+          # lzo and its variants are built into the kernel, not separate files.
+          for mod in lzo.ko lzo-rle.ko lzo_compress.ko lzo_decompress.ko; do
+            grep -qx "$mod" "$moddir/modules.builtin" || { echo "kernel lacks builtin $mod"; exit 1; }
+          done
+          strings -a "$moddir/zram.ko" | grep -qx "lzo-rle" || { echo "zram lacks lzo-rle"; exit 1; }
+
+          grep -q "zram_size_mb '128'" "$rootfs/etc/config/system" || { echo "zram_size_mb missing"; exit 1; }
+          [ -f "$rootfs/etc/sysctl.d/12-tcp-bbr.conf" ] || { echo "12-tcp-bbr.conf missing"; exit 1; }
+          [ -f "$rootfs/etc/sysctl.d/99-local-tcp.conf" ] || { echo "99-local-tcp.conf missing"; exit 1; }
+          [ -L "$rootfs/etc/rc.d/S15zram" ] || { echo "zram not enabled at boot"; exit 1; }
+          rm -rf "$work"
+          echo "image contents verified"
