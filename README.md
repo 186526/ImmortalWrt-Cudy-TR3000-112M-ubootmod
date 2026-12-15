@@ -123,8 +123,9 @@ dnsmasq config, the ruleset `cn-split-v6.sh` emits, and shims for
 
 - `nft -f` of that ruleset, run by the image's own `nft` 1.1.1 inside the
   guest, applies with no diagnostics and lists one `ip6 cn_split_v6` table
-  with 2042 merged CHN prefixes, `dnat ip6 prefix`/`snat ip6 prefix` pairs for
-  every line and `meta mark set 0x4a` for DN42. Earlier builds wrote the
+  with the 3127 CHN prefixes merged into 2047 set elements,
+  `dnat ip6 prefix`/`snat ip6 prefix` pairs for every line and
+  `meta mark set 0x4a` for DN42. Earlier builds wrote the
   connmark round trip as `... & 0xffffff00 | ct mark & 0xff`; 1.1.1 rejects a
   non-constant right operand in `|`, so those two rules are now emitted as one
   constant rule per mark in `lines.conf`. The host `nft` 1.1.7 accepts the old
