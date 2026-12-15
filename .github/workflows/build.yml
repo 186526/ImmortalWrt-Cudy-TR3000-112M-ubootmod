@@ -83,14 +83,6 @@ jobs:
           cd openwrt
           make -j"$(nproc)" V=s
 
-      - name: Verify kernel options landed
-        run: |
-          kconfig=openwrt/build_dir/target-aarch64_cortex-a53_musl/linux-mediatek_filogic/linux-6.6.159/.config
-          for opt in CONFIG_TCP_CONG_BBR CONFIG_ZRAM CONFIG_ZSMALLOC CONFIG_NET_SCH_CAKE; do
-            grep -qE "^$opt=y$" "$kconfig" || { echo "missing $opt"; exit 1; }
-          done
-          grep -qE "^CONFIG_ZRAM_DEF_COMP_LZORLE=y$" "$kconfig" || { echo "missing lzo-rle default"; exit 1; }
-
       - name: Upload artifacts
         uses: actions/upload-artifact@v4
         with:
@@ -102,3 +94,22 @@ jobs:
             openwrt/bin/targets/mediatek/filogic/*.manifest
             openwrt/.config
           if-no-files-found: error
+
+      - name: Verify tuning packages and kernel options
+        run: |
+          # KernelPackage symbols land in the kernel config as modules (=m),
+          # not =y; only the zram compressor choice is a bool.
+          kconfig=$(ls -d openwrt/build_dir/target-*/linux-*/linux-*/.config | head -1)
+          echo "kernel config: $kconfig"
+          for opt in CONFIG_TCP_CONG_BBR CONFIG_ZRAM CONFIG_ZSMALLOC CONFIG_NET_SCH_CAKE; do
+            grep -qE "^$opt=[ym]$" "$kconfig" || { echo "missing $opt"; exit 1; }
+          done
+          grep -qE "^CONFIG_ZRAM_DEF_COMP_LZORLE=y$" "$kconfig" || { echo "missing lzo-rle default"; exit 1; }
+
+          for ipk in kmod-tcp-bbr kmod-zram kmod-lib-lzo zram-swap; do
+            found=$( (ls openwrt/bin/targets/*/*/${ipk}_*.ipk \
+                        openwrt/bin/targets/*/*/kmods/${ipk}_*.ipk \
+                        openwrt/bin/packages/*/*/${ipk}_*.ipk 2>/dev/null || true) | head -1)
+            [ -n "$found" ] || { echo "missing packaged $ipk"; exit 1; }
+            echo "packaged: $(basename "$found")"
+          done
